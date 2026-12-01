@@ -8,6 +8,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "Spell.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringConvert.h"
@@ -91,10 +92,16 @@ void Notify(Player* player, std::string const& text)
     ChatHandler(player->GetSession()).SendSysMessage("|cff33ff99Toybox:|r " + text);
 }
 
-void SendCooldown(Player* player, uint32 itemId, uint32 spellId)
+// Category cooldowns are kept per item, so the item has to be passed for them to count
+uint32 RemainingCooldown(Player* player, SpellInfo const* spellInfo, uint32 itemId)
 {
-    if (uint32 delay = player->GetSpellCooldownDelay(spellId))
-        SendAddon(player, "cd:" + std::to_string(itemId) + ":" + std::to_string(delay) + ":" + std::to_string(spellId));
+    return player->GetSpellHistory()->GetRemainingCooldown(spellInfo, itemId);
+}
+
+void SendCooldown(Player* player, uint32 itemId, SpellInfo const* spellInfo)
+{
+    if (uint32 delay = RemainingCooldown(player, spellInfo, itemId))
+        SendAddon(player, "cd:" + std::to_string(itemId) + ":" + std::to_string(delay) + ":" + std::to_string(spellInfo->Id));
 }
 }
 
@@ -341,9 +348,9 @@ void Toybox::UseToy(Player* player, uint32 itemId)
     if (!spellInfo || !proto)
         return;
 
-    if (player->HasSpellCooldown(definition.SpellId))
+    if (player->GetSpellHistory()->HasCooldown(spellInfo, itemId))
     {
-        SendCooldown(player, itemId, definition.SpellId);
+        SendCooldown(player, itemId, spellInfo);
         Notify(player, definition.Name + " isn't ready yet.");
         return;
     }
@@ -406,15 +413,16 @@ void Toybox::OnSpellCast(Player* player, uint32 spellId)
     if (!spellInfo)
         return;
 
-    // The cooldown is on the item, so a cast with no item doesn't start it
-    player->AddSpellAndCategoryCooldowns(spellInfo, cast.ItemId);
-    if (uint32 delay = player->GetSpellCooldownDelay(spellId))
+    // The cooldown is on the item, so a cast with no item doesn't start it. StartCooldown only
+    // tells the client in a few cases, so the packet is always sent here
+    player->GetSpellHistory()->StartCooldown(spellInfo, cast.ItemId);
+    if (uint32 delay = RemainingCooldown(player, spellInfo, cast.ItemId))
     {
         WorldPacket data;
         player->BuildCooldownPacket(data, SPELL_COOLDOWN_FLAG_NONE, spellId, delay);
         player->SendDirectMessage(&data);
     }
-    SendCooldown(player, cast.ItemId, spellId);
+    SendCooldown(player, cast.ItemId, spellInfo);
 }
 
 void Toybox::OnSpellCancelled(Player* player, uint32 spellId)
@@ -450,7 +458,8 @@ void Toybox::SendCollection(Player* player)
     {
         auto toy = _catalog.find(itemId);
         if (toy != _catalog.end())
-            SendCooldown(player, itemId, toy->second.SpellId);
+            if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(toy->second.SpellId))
+                SendCooldown(player, itemId, spellInfo);
     }
 }
 
